@@ -94,4 +94,15 @@ class TestDriverRequirement {
     void comfortSeatsMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> adult().withComfortLimit(H, 0));
     }
+
+    @Test
+    void homeIsOptional() {
+        Person nowhere = adult();
+        var home = new de.mee02.dance.complan.model.Location("Home", java.math.BigDecimal.valueOf(49), java.math.BigDecimal.valueOf(8));
+
+        assertTrue(nowhere.home().isEmpty());
+        assertEquals(java.util.Optional.of(home), nowhere.withHome(home).home());
+        assertTrue(nowhere.withHome(home).withComfortLimit(StadtmobilCar.Type.D, 4).home().isPresent());
+        assertEquals(nowhere, nowhere.withHome(home));
+    }
 }

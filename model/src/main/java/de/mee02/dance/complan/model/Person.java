@@ -3,6 +3,7 @@ package de.mee02.dance.complan.model;
 import java.time.LocalDate;
 import java.time.Period;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 public record Person(
@@ -11,15 +12,28 @@ public record Person(
         LocalDate birthDate,
         LocalDate licenseSince,
         StadtmobilCar.Type maxComfortableType,
-        int maxComfortableSeats
+        int maxComfortableSeats,
+        Optional<Location> home
 ) {
     public Person {
         if (maxComfortableSeats < 1) throw new IllegalArgumentException("maxComfortableSeats must be positive");
     }
 
+    /** A person without a known home location; features that need one ignore them. */
+    public Person(String name, Set<PrivateCar> ownedCars, LocalDate birthDate, LocalDate licenseSince,
+                  StadtmobilCar.Type maxComfortableType, int maxComfortableSeats) {
+        this(name, ownedCars, birthDate, licenseSince, maxComfortableType, maxComfortableSeats, Optional.empty());
+    }
+
+    /** The same person living at the given location. */
+    public Person withHome(Location home) {
+        return new Person(name, ownedCars, birthDate, licenseSince, maxComfortableType, maxComfortableSeats,
+                Optional.of(home));
+    }
+
     /** The same person with another comfort limit (the largest class and number of seats they feel comfortable with). */
     public Person withComfortLimit(StadtmobilCar.Type maxType, int maxSeats) {
-        return new Person(name, ownedCars, birthDate, licenseSince, maxType, maxSeats);
+        return new Person(name, ownedCars, birthDate, licenseSince, maxType, maxSeats, home);
     }
 
     /**
