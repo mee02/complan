@@ -24,7 +24,6 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -58,7 +57,9 @@ public class CpSatTripPlanner implements TripPlanner {
     private final BigDecimal timeValuePerPersonHour;
     private Duration timeLimit = Duration.ofSeconds(120);
     private java.util.function.ToIntFunction<Car> usableSeats = Car::seats;
+    private static final long TIE_BREAK_CENTS_PER_SEAT = 1;
     private boolean overnightSeatLoss = false;
+    private boolean sameDriverPostprocessing = true;
 
     public CpSatTripPlanner() {
         this(DEFAULT_MAX_ELECTRIC_LEG_KM);
@@ -86,15 +87,51 @@ public class CpSatTripPlanner implements TripPlanner {
         return this;
     }
 
-    /** A Stadtmobil car with more than 6 seats that stays overnight has one seat less (luggage). */
+    /**
+     * If possible, the person who drove a Stadtmobil car there is put behind the wheel on its way back as well, after
+     * the plan is calculated (default: on). See {@link SameDriverPostprocessing}.
+     */
+    public CpSatTripPlanner withSameDriverPostprocessing(boolean enabled) {
+        this.sameDriverPostprocessing = enabled;
+        return this;
+    }
+
+    /** A Stadtmobil car with more than 6 usable seats that stays overnight has one seat less (luggage). */
     public CpSatTripPlanner withOvernightSeatLoss(boolean enabled) {
         this.overnightSeatLoss = enabled;
         return this;
     }
 
-    /** Stadtmobil cars with 5 seats are only used with 4 persons (the 5th seat is for luggage / comfort). */
-    public static int fourOfFiveInStadtmobil(Car car) {
-        return car instanceof StadtmobilCar && car.seats() == 5 ? 4 : car.seats();
+    /**
+     * Seats that are really used in a Stadtmobil car (private cars: all):
+     * <ul>
+     *   <li>cars with 5 seats only have 4 (the 5th is for luggage / comfort),</li>
+     *   <li>cars with 7 seats that are not of class G only have 4,</li>
+     *   <li>cars with 9 seats only have 8 (7 if they stay overnight, see {@link #withOvernightSeatLoss}).</li>
+     * </ul>
+     */
+    public static int stadtmobilUsableSeats(Car car) {
+        if (!(car instanceof StadtmobilCar sm)) return car.seats();
+        if (sm.seats() == 5) return 4;
+        if (sm.seats() == 7 && sm.type() != StadtmobilCar.Type.G) return 4;
+        if (sm.seats() == 9) return 8;
+        return sm.seats();
+    }
+
+    /** How good the plan is: proven cheapest, or just the best one found before the time limit. */
+    public enum Status {
+        OPTIMAL, FEASIBLE
+    }
+
+    /**
+     * A calculated plan.
+     *
+     * @param costs      price of the plan in EUR (without the size tie-breaker the solver uses internally)
+     * @param lowerBound no plan can be cheaper than this (EUR); equal to {@code costs} if the status is
+     *                   {@link Status#OPTIMAL}. Otherwise it is only accurate to a few cents, because the tie-breaker
+     *                   of this plan is taken off the solver's bound.
+     */
+    public record Plan(Set<Trip> trips, Status status, BigDecimal costs, BigDecimal lowerBound) {
     }
 
     /** A selectable trip (one via order of one base trip). */
@@ -107,6 +144,11 @@ public class CpSatTripPlanner implements TripPlanner {
 
     @Override
     public Set<Trip> calculateTrips(Event event, Repository<StadtmobilCar> stadtmobilCarRepository) {
+        return plan(event, stadtmobilCarRepository).trips();
+    }
+
+    /** Like {@link #calculateTrips}, but also tells how good the plan is and what it costs. */
+    public Plan plan(Event event, Repository<StadtmobilCar> stadtmobilCarRepository) {
         if (event.location().distanceTo(Location.SUEDWERK_KARLSRUHE).signum() <= 0) {
             throw new IllegalStateException("No working DistanceCalculator found (is the osrm-client module on the module path and reachable?)");
         }
@@ -153,7 +195,6 @@ public class CpSatTripPlanner implements TripPlanner {
         // ---- objective (in cents)
         List<BoolVar> costVariables = new ArrayList<>();
         List<Long> costs = new ArrayList<>();
-        List<String> labels = new ArrayList<>();
         for (List<Option> options : List.of(there, back)) {
             for (Option option : options) {
                 Trip trip = option.trip();
@@ -161,10 +202,9 @@ public class CpSatTripPlanner implements TripPlanner {
                 costVariables.add(option.variable());
                 BigDecimal price = trip.car().costs(trip.from(), null, trip.vias(), trip.to(), null);
                 costs.add(cents(price));
-                labels.add("Private car (km): %s %s %s -> %s".formatted(trip.date(), trip.car().driver().name(), trip.from().name(), trip.to().name()));
             }
         }
-        addRentals(model, event, there, back, seats, costVariables, costs, labels);
+        addRentals(model, event, there, back, seats, costVariables, costs);
         // time lost charging on the way, paid by everybody on board
         BigDecimal penaltyPerStop = timeValuePerPersonHour
                 .multiply(BigDecimal.valueOf(chargingStop.toMinutes()))
@@ -174,7 +214,6 @@ public class CpSatTripPlanner implements TripPlanner {
             if (stops == 0) continue;
             costVariables.add(seat.variable());
             costs.add(cents(penaltyPerStop.multiply(BigDecimal.valueOf(stops))));
-            labels.add("Charging time: %s on %s".formatted(seat.person().name(), seat.option().trip().date()));
         }
         model.minimize(LinearExpr.weightedSum(costVariables.toArray(new BoolVar[0]),
                 costs.stream().mapToLong(Long::longValue).toArray()));
@@ -182,7 +221,6 @@ public class CpSatTripPlanner implements TripPlanner {
         CpSolver solver = new CpSolver();
         solver.getParameters().setMaxTimeInSeconds(timeLimit.toMillis() / 1000.0).setNumWorkers(
                 Runtime.getRuntime().availableProcessors());
-        System.out.println("Model: %d options, %d seats".formatted(there.size() + back.size(), seats.size()));
         CpSolverStatus status = solver.solve(model);
         if (status != CpSolverStatus.OPTIMAL && status != CpSolverStatus.FEASIBLE) {
             throw new IllegalStateException("No feasible trip plan found: " + status);
@@ -200,20 +238,20 @@ public class CpSatTripPlanner implements TripPlanner {
                 trips.add(new Trip(t.date(), t.from(), t.vias(), t.to(), t.car(), passengers));
             }
         }
-        printCostBreakdown(solver, costVariables, costs, labels);
-        System.out.printf("Total costs: %.2f (%s, lower bound %.2f)%n", solver.objectiveValue() / 100.0, status, solver.bestObjectiveBound() / 100.0);
-        return trips;
-    }
-
-    private static void printCostBreakdown(CpSolver solver, List<BoolVar> variables, List<Long> costs, List<String> labels) {
-        System.out.println("Where the price comes from:");
-        long sum = 0;
-        for (int i = 0; i < variables.size(); i++) {
-            if (!solver.booleanValue(variables.get(i))) continue;
-            sum += costs.get(i);
-            System.out.printf("  %8.2f  %s%n", costs.get(i) / 100.0, labels.get(i));
+        if (sameDriverPostprocessing) {
+            trips = SameDriverPostprocessing.apply(trips, event);
         }
-        System.out.printf("  %8.2f  sum%n", sum / 100.0);
+        // every rental has exactly one trip there; the solver charged one cent per seat of the car on top of its price
+        long tieBreak = trips.stream()
+                .filter(t -> t.car() instanceof StadtmobilCar && t.to().equals(event.location()))
+                .mapToLong(t -> t.car().seats() * TIE_BREAK_CENTS_PER_SEAT)
+                .sum();
+        long price = Math.round(solver.objectiveValue()) - tieBreak;
+        return new Plan(trips,
+                status == CpSolverStatus.OPTIMAL ? Status.OPTIMAL : Status.FEASIBLE,
+                BigDecimal.valueOf(price, 2),
+                BigDecimal.valueOf(status == CpSolverStatus.OPTIMAL
+                        ? price : (long) Math.floor(solver.bestObjectiveBound()) - tieBreak, 2));
     }
 
     private static long cents(BigDecimal euro) {
@@ -227,7 +265,7 @@ public class CpSatTripPlanner implements TripPlanner {
      * The trips only add the detour kilometers of their via stops.
      */
     private void addRentals(CpModel model, Event event, List<Option> there, List<Option> back, List<Seat> allSeats,
-                            List<BoolVar> costVariables, List<Long> costs, List<String> labels) {
+                            List<BoolVar> costVariables, List<Long> costs) {
         Map<Car, List<Option>> thereOf = there.stream().filter(o -> o.trip().car() instanceof StadtmobilCar)
                 .collect(Collectors.groupingBy(o -> o.trip().car()));
         Map<Car, List<Option>> backOf = back.stream().filter(o -> o.trip().car() instanceof StadtmobilCar)
@@ -267,13 +305,8 @@ public class CpSatTripPlanner implements TripPlanner {
                     var end = event.latestEndAt(d2).plusSeconds(directSeconds).plus(charge);
                     BigDecimal total = sm.costs(Location.SUEDWERK_KARLSRUHE, start, List.of(event.location()),
                             Location.SUEDWERK_KARLSRUHE, end);
-                    BigDecimal time = sm.type().timeCosts(start, end);
-                    BigDecimal km = sm.type().distanceCosts(directBoth.toBigInteger(), sm.electric());
-                    costs.add(cents(total));
-                    labels.add("Rental %s (%s%s): %s %s to %s %s: base %s + time %s + %d km %s".formatted(
-                            sm.plate(), sm.type(), sm.electric() ? " electric" : "", d1, start.toLocalTime(), d2,
-                            end.toLocalTime(), total.subtract(time).subtract(km).toPlainString(), time.toPlainString(),
-                            directBoth.toBigInteger().intValue(), km.toPlainString()));
+                    // one cent per seat: between cars of the same price the smaller one is preferred
+                    costs.add(cents(total) + (long) sm.seats() * TIE_BREAK_CENTS_PER_SEAT);
                 }
             }
             thereByDate.forEach((date, options) -> {
@@ -290,7 +323,7 @@ public class CpSatTripPlanner implements TripPlanner {
             });
 
             // a larger car that stays overnight is packed with luggage: one seat less
-            if (overnightSeatLoss && sm.seats() > 6) {
+            if (overnightSeatLoss && usableSeats.applyAsInt(sm) > 6) {
                 for (boolean isThere : new boolean[]{true, false}) {
                     for (Option option : (isThere ? thereOf : backOf).getOrDefault(car, List.of())) {
                         List<BoolVar> overnight = (isThere ? thereOvernight : backOvernight)
@@ -325,8 +358,6 @@ public class CpSatTripPlanner implements TripPlanner {
                     if (detour != 0) {
                         costVariables.add(option.variable());
                         costs.add(detour);
-                        labels.add("Detour km %s: %s %s -> %s via %s".formatted(sm.plate(), option.trip().date(),
-                                option.trip().from().name(), option.trip().to().name(), option.trip().vias().stream().map(Location::name).toList()));
                     }
                 }
             }
@@ -525,24 +556,5 @@ public class CpSatTripPlanner implements TripPlanner {
         }
 
         return result;
-    }
-
-    public static void printTrips(Set<Trip> trips) {
-        trips.stream()
-                .sorted(Comparator.comparing(Trip::date).thenComparing(t -> t.from().name()).thenComparing(t -> t.car().driver().name()))
-                .forEach(t -> System.out.printf("%s %s -> %s via %s, %s (driver %s)%s: %s%n", t.date(), t.from(), t.to(), t.vias(),
-                        t.car() instanceof StadtmobilCar sc ? "Stadtmobil " + sc.type() + (sc.electric() ? " electric " : " ") + sc.plate() : "PrivateCar", t.car().driver(),
-                        chargingStops(t) > 0 ? ", " + chargingStops(t) + " charging stop(s)" : "",
-                        t.passengers().stream().map(Person::name).sorted().toList()));
-    }
-
-    /** Example run; the Stadtmobil cars have to come from a repository (none is hardcoded any more), here an empty one. */
-    static void main(String[] args) {
-        Repository<StadtmobilCar> stadtmobilCars = Set::of;
-        BigDecimal maxElectricLegKm = args.length > 0 ? new BigDecimal(args[0]) : DEFAULT_MAX_ELECTRIC_LEG_KM;
-        printTrips(new CpSatTripPlanner(maxElectricLegKm)
-                .withUsableSeats(args.length > 1 && !args[1].equals("all") ? CpSatTripPlanner::fourOfFiveInStadtmobil : Car::seats)
-                .withOvernightSeatLoss(args.length > 1 && args[1].equals("heuristic"))
-                .calculateTrips(ExampleScenario.exampleEvent(), stadtmobilCars));
     }
 }
