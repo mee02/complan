@@ -12,6 +12,7 @@
         <module>model</module>
         <module>common</module>
         <module>osrm-client</module>
+        <module>stadtmobil-client</module>
         <module>cpsat-trip-planner</module>
     </modules>
 
