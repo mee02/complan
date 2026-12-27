@@ -98,6 +98,9 @@ public final class SameDriverPostprocessing {
                     partnerOf.put(sortedBack.get(k), sortedThere.get(k));
                 }
             });
+            // the order decides which of several equally good swaps is made: keep it independent of the hash order
+            rentals.sort(Comparator.<int[], java.time.LocalDate>comparing(r -> trips.get(r[0]).date())
+                    .thenComparing(r -> plate(r[0])));
         }
 
         boolean isThere(Trip trip) {

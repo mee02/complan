@@ -15,7 +15,7 @@ public record DriverRequirement(int minAge, int minLicenseYears) {
 
     public boolean isMetBy(Person person, LocalDate date) {
         return person.ageOn(date) >= minAge
-                && !person.licenseSince().isAfter(date)
+                && person.hasLicenseOn(date)
                 && person.licenseYearsOn(date) >= minLicenseYears;
     }
 }

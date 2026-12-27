@@ -58,6 +58,8 @@ public class CpSatTripPlanner implements TripPlanner {
     private Duration timeLimit = Duration.ofSeconds(120);
     private java.util.function.ToIntFunction<Car> usableSeats = Car::seats;
     private static final long TIE_BREAK_CENTS_PER_SEAT = 1;
+    /** Of the cars of one owner the one with the lower priority number is preferred: one cent per step. */
+    private static final long TIE_BREAK_CENTS_PER_PRIORITY_STEP = 1;
     private boolean overnightSeatLoss = false;
     private boolean sameDriverPostprocessing = true;
 
@@ -201,7 +203,7 @@ public class CpSatTripPlanner implements TripPlanner {
                 if (trip.car() instanceof StadtmobilCar) continue;
                 costVariables.add(option.variable());
                 BigDecimal price = trip.car().costs(trip.from(), null, trip.vias(), trip.to(), null);
-                costs.add(cents(price));
+                costs.add(cents(price) + priorityTieBreak(trip.car()));
             }
         }
         addRentals(model, event, there, back, seats, costVariables, costs);
@@ -245,7 +247,9 @@ public class CpSatTripPlanner implements TripPlanner {
         long tieBreak = trips.stream()
                 .filter(t -> t.car() instanceof StadtmobilCar && t.to().equals(event.location()))
                 .mapToLong(t -> t.car().seats() * TIE_BREAK_CENTS_PER_SEAT)
-                .sum();
+                .sum()
+                // and every trip of a private car with a lower priority than the first
+                + trips.stream().mapToLong(t -> priorityTieBreak(t.car())).sum();
         long price = Math.round(solver.objectiveValue()) - tieBreak;
         return new Plan(trips,
                 status == CpSolverStatus.OPTIMAL ? Status.OPTIMAL : Status.FEASIBLE,
@@ -417,7 +421,13 @@ public class CpSatTripPlanner implements TripPlanner {
         return options;
     }
 
+    private static long priorityTieBreak(Car car) {
+        return car instanceof PrivateCar privateCar
+                ? Math.max(0, privateCar.priority() - 1) * TIE_BREAK_CENTS_PER_PRIORITY_STEP : 0;
+    }
+
     private boolean isLegAllowed(Trip trip) {
+        if (trip.car() instanceof PrivateCar privateCar) return privateCar.canDrive(legDistance(trip));
         if (!(trip.car() instanceof StadtmobilCar car) || !car.electric()) return true;
         return legDistance(trip).compareTo(maxElectricLegKm) <= 0;
     }

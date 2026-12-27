@@ -10,30 +10,42 @@ public record Person(
         String name,
         Set<PrivateCar> ownedCars,
         LocalDate birthDate,
-        LocalDate licenseSince,
+        Optional<LocalDate> licenseSince,
         StadtmobilCar.Type maxComfortableType,
         int maxComfortableSeats,
-        Optional<Location> home
+        Optional<Location> home,
+        String firstName,
+        String lastName
 ) {
     public Person {
         if (maxComfortableSeats < 1) throw new IllegalArgumentException("maxComfortableSeats must be positive");
     }
 
-    /** A person without a known home location; features that need one ignore them. */
+    /**
+     * A person with a driving licence, without a known home location (features that need one ignore them) and
+     * without a first and last name. {@code name} is the short name that identifies the person everywhere.
+     */
     public Person(String name, Set<PrivateCar> ownedCars, LocalDate birthDate, LocalDate licenseSince,
                   StadtmobilCar.Type maxComfortableType, int maxComfortableSeats) {
-        this(name, ownedCars, birthDate, licenseSince, maxComfortableType, maxComfortableSeats, Optional.empty());
+        this(name, ownedCars, birthDate, Optional.of(licenseSince), maxComfortableType, maxComfortableSeats,
+                Optional.empty(), "", "");
     }
 
     /** The same person living at the given location. */
     public Person withHome(Location home) {
         return new Person(name, ownedCars, birthDate, licenseSince, maxComfortableType, maxComfortableSeats,
-                Optional.of(home));
+                Optional.of(home), firstName, lastName);
+    }
+
+    /** The same person with a first and last name; they are not part of the identity, which is {@link #name}. */
+    public Person withFullName(String firstName, String lastName) {
+        return new Person(name, ownedCars, birthDate, licenseSince, maxComfortableType, maxComfortableSeats,
+                home, firstName, lastName);
     }
 
     /** The same person with another comfort limit (the largest class and number of seats they feel comfortable with). */
     public Person withComfortLimit(StadtmobilCar.Type maxType, int maxSeats) {
-        return new Person(name, ownedCars, birthDate, licenseSince, maxType, maxSeats, home);
+        return new Person(name, ownedCars, birthDate, licenseSince, maxType, maxSeats, home, firstName, lastName);
     }
 
     /**
@@ -50,9 +62,14 @@ public record Person(
         return Period.between(birthDate, date).getYears();
     }
 
-    /** Full years the (EU) driving licence has been held on the given day. */
+    /** Whether the person already held a driving licence on the given day. */
+    public boolean hasLicenseOn(LocalDate date) {
+        return licenseSince.filter(since -> !since.isAfter(date)).isPresent();
+    }
+
+    /** Full years the (EU) driving licence has been held on the given day; 0 without a licence. */
     public int licenseYearsOn(LocalDate date) {
-        return Period.between(licenseSince, date).getYears();
+        return hasLicenseOn(date) ? Period.between(licenseSince.orElseThrow(), date).getYears() : 0;
     }
 
     @Override

@@ -82,9 +82,9 @@ class TestDriverRequirement {
 
     @Test
     void peopleAreComfortableWithTheSizeOfTheirOwnCars() {
-        Person plain = new Person("P", Set.of(), adult().birthDate(), adult().licenseSince(), StadtmobilCar.Type.D, 4);
+        Person plain = new Person("P", Set.of(), adult().birthDate(), adult().licenseSince().orElseThrow(), StadtmobilCar.Type.D, 4);
         Person owner = new Person("P", Set.of(new de.mee02.dance.complan.model.PrivateCar(plain, 7)),
-                adult().birthDate(), adult().licenseSince(), StadtmobilCar.Type.D, 4);
+                adult().birthDate(), adult().licenseSince().orElseThrow(), StadtmobilCar.Type.D, 4);
         assertTrue(new StadtmobilCar(7, StadtmobilCar.Type.D).mayBeDrivenBy(owner, DAY));    // own car has 7 seats
         assertFalse(new StadtmobilCar(8, StadtmobilCar.Type.D).mayBeDrivenBy(owner, DAY));
         assertFalse(new StadtmobilCar(5, StadtmobilCar.Type.E).mayBeDrivenBy(owner, DAY));   // class limit stays
@@ -104,5 +104,23 @@ class TestDriverRequirement {
         assertEquals(java.util.Optional.of(home), nowhere.withHome(home).home());
         assertTrue(nowhere.withHome(home).withComfortLimit(StadtmobilCar.Type.D, 4).home().isPresent());
         assertEquals(nowhere, nowhere.withHome(home));
+    }
+
+    @Test
+    void withoutLicenceNobodyMayDrive() {
+        Person noLicence = new Person("P", Set.of(), adult().birthDate(), java.util.Optional.empty(),
+                StadtmobilCar.Type.H, 9, java.util.Optional.empty(), "", "");
+        assertFalse(noLicence.hasLicenseOn(DAY));
+        assertEquals(0, noLicence.licenseYearsOn(DAY));
+        assertFalse(DriverRequirement.STANDARD.isMetBy(noLicence, DAY));
+        assertFalse(new StadtmobilCar(5, StadtmobilCar.Type.C).mayBeDrivenBy(noLicence, DAY));
+    }
+
+    @Test
+    void fullNameIsNotPartOfTheIdentity() {
+        Person named = adult().withFullName("Erika", "Mustermann");
+        assertEquals(adult(), named);
+        assertEquals("Erika", named.firstName());
+        assertFalse(named.toString().contains("Mustermann"));
     }
 }
