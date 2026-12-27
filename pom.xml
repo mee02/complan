@@ -15,6 +15,7 @@
         <module>stadtmobil-client</module>
         <module>nominatim-client</module>
         <module>registration-api</module>
+        <module>postgres-repository</module>
         <module>cpsat-trip-planner</module>
     </modules>
 
