@@ -14,6 +14,7 @@
         <module>osrm-client</module>
         <module>stadtmobil-client</module>
         <module>nominatim-client</module>
+        <module>registration-api</module>
         <module>cpsat-trip-planner</module>
     </modules>
 
